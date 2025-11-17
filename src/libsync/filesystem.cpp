@@ -459,23 +459,26 @@ bool FileSystem::setFolderPermissions(const QString &path,
 bool FileSystem::isFolderReadOnly(const std::filesystem::path &path) noexcept
 {
 #ifdef Q_OS_WIN
-    qCInfo(lcFileSystem()) << "is it read-only folder:" << QString::fromStdWString(path.wstring());
+    const auto pathQString = QString::fromStdWString(path.wstring());
+    const auto longPath = longWinPath(pathQString);
+    const auto rawLongPath = reinterpret_cast<const wchar_t *>(longPath.utf16());
+    qCInfo(lcFileSystem()) << "is it read-only folder:" << pathQString;
 
     SECURITY_INFORMATION info = DACL_SECURITY_INFORMATION;
     std::unique_ptr<char[]> securityDescriptor;
     auto neededLength = 0ul;
 
-    if (!GetFileSecurityW(path.wstring().c_str(), info, nullptr, 0, &neededLength)) {
+    if (!GetFileSecurityW(rawLongPath, info, nullptr, 0, &neededLength)) {
         const auto lastError = GetLastError();
         if (lastError != ERROR_INSUFFICIENT_BUFFER) {
-            qCWarning(lcFileSystem) << "error when calling GetFileSecurityW" << path << lastError;
+            qCWarning(lcFileSystem) << "error when calling GetFileSecurityW" << longPath << Utility::formatWinError(lastError);
             return false;
         }
 
         securityDescriptor.reset(new char[neededLength]);
 
         if (!GetFileSecurityW(path.wstring().c_str(), info, securityDescriptor.get(), neededLength, &neededLength)) {
-            qCWarning(lcFileSystem) << "error when calling GetFileSecurityW" << path << GetLastError();
+            qCWarning(lcFileSystem) << "error when calling GetFileSecurityW" << longPath << Utility::formatWinError(GetLastError());
             return false;
         }
     }
@@ -483,38 +486,37 @@ bool FileSystem::isFolderReadOnly(const std::filesystem::path &path) noexcept
     int daclPresent = false, daclDefault = false;
     PACL resultDacl = nullptr;
     if (!GetSecurityDescriptorDacl(securityDescriptor.get(), &daclPresent, &resultDacl, &daclDefault)) {
-        qCWarning(lcFileSystem) << "error when calling GetSecurityDescriptorDacl" << path << GetLastError();
+        qCWarning(lcFileSystem) << "error when calling GetSecurityDescriptorDacl" << longPath << Utility::formatWinError(GetLastError());
         return false;
     }
     if (!daclPresent || !resultDacl) {
-        qCWarning(lcFileSystem) << "error when calling DACL needed to set a folder read-only or read-write is missing" << path;
+        qCWarning(lcFileSystem) << "error when calling DACL needed to set a folder read-only or read-write is missing" << longPath;
         return false;
     }
 
     PSID sid = nullptr;
-    if (!ConvertStringSidToSidW(L"S-1-5-32-545", &sid))
-    {
-        qCWarning(lcFileSystem) << "error when calling ConvertStringSidToSidA" << path << GetLastError();
+    if (!ConvertStringSidToSidW(L"S-1-5-32-545", &sid)) {
+        qCWarning(lcFileSystem) << "error when calling ConvertStringSidToSidW" << longPath << Utility::formatWinError(GetLastError());
         return false;
     }
 
     ACL_SIZE_INFORMATION aclSize;
     if (!GetAclInformation(resultDacl, &aclSize, sizeof(aclSize), AclSizeInformation)) {
-        qCWarning(lcFileSystem) << "error when calling GetAclInformation" << path << GetLastError();
+        qCWarning(lcFileSystem) << "error when calling GetAclInformation" << longPath << Utility::formatWinError(GetLastError());
         return false;
     }
 
     for (int i = 0; i < aclSize.AceCount; ++i) {
         void *currentAce = nullptr;
         if (!GetAce(resultDacl, i, &currentAce)) {
-            qCWarning(lcFileSystem) << "error when calling GetAce" << path << GetLastError();
+            qCWarning(lcFileSystem) << "error when calling GetAce" << longPath << Utility::formatWinError(GetLastError());
             return false;
         }
 
         const auto currentAceHeader = reinterpret_cast<PACE_HEADER>(currentAce);
 
         if ((ACCESS_DENIED_ACE_TYPE == (currentAceHeader->AceType & ACCESS_DENIED_ACE_TYPE))) {
-            qCInfo(lcFileSystem()) << "detected access denied ACL: assuming read-only folder:" << QString::fromStdWString(path.wstring());
+            qCInfo(lcFileSystem()) << "detected access denied ACL: assuming read-only folder:" << pathQString;
             return true;
         }
     }
